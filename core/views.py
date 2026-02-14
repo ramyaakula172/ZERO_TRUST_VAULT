@@ -150,31 +150,43 @@ def mfa_setup(request):
     if user.is_mfa_setup:
         return redirect('login')
     
-    # Get or generate secret
+    # Get or generate secret and ensure it persists
     secret = request.session.get('mfa_secret')
     if not secret:
         secret = TOTPService.generate_secret()
         request.session['mfa_secret'] = secret
+        request.session.modified = True  # Force session save
+        print(f"Generated new TOTP secret for user {user.username}: {secret}")
+    else:
+        print(f"Using existing TOTP secret for user {user.username}")
     
     if request.method == 'POST':
-        otp_code = request.POST.get('otp_code')
+        otp_code = request.POST.get('otp_code', '').strip()
+        print(f"MFA Setup attempt - User: {user.username}, Code entered: '{otp_code}', Secret: {secret}")
         
-        if TOTPService.verify_totp(secret, otp_code):
+        if not otp_code:
+            messages.error(request, "Please enter a verification code.")
+        elif TOTPService.verify_totp(secret, otp_code):
             user.totp_secret = secret
             user.is_mfa_setup = True
             user.save()
+            print(f"MFA Setup successful for user {user.username}")
             
             # Now complete the login with explicit backend
             login(request, user, backend='django.contrib.auth.backends.ModelBackend')
             
             # Clean up session
-            del request.session['mfa_user_id']
-            del request.session['mfa_secret']
+            if 'mfa_user_id' in request.session:
+                del request.session['mfa_user_id']
+            if 'mfa_secret' in request.session:
+                del request.session['mfa_secret']
+            request.session.modified = True
             
             messages.success(request, "Authenticator linked successfully!")
             return redirect('access_control:user_dashboard')
         else:
-            messages.error(request, "Invalid code. Please ensure your app is synced and try again.")
+            print(f"MFA Setup failed - invalid code for user {user.username}")
+            messages.error(request, "Invalid code. Please check the code from your authenticator app and try again.")
     
     provisioning_uri = TOTPService.get_provisioning_uri(user, secret)
     qr_code = TOTPService.generate_qr_code(provisioning_uri)
@@ -195,18 +207,27 @@ def mfa_verify(request):
     user = User.objects.get(id=user_id)
     
     if request.method == 'POST':
-        otp_code = request.POST.get('otp_code')
+        otp_code = request.POST.get('otp_code', '').strip()
+        print(f"MFA Verify attempt - User: {user.username}, Code entered: '{otp_code}'")
         
-        # Add small window of drift (valid for current and previous 30s)
-        if TOTPService.verify_totp(user.totp_secret, otp_code):
+        if not otp_code:
+            messages.error(request, "Please enter a verification code.")
+        elif not user.totp_secret:
+            print(f"MFA verification failed - no TOTP secret configured for user {user.username}")
+            messages.error(request, "MFA not configured. Please set up your authenticator first.")
+        elif TOTPService.verify_totp(user.totp_secret, otp_code):
+            print(f"MFA verification successful for user {user.username}")
             login(request, user, backend='django.contrib.auth.backends.ModelBackend')
-            del request.session['mfa_user_id']
+            if 'mfa_user_id' in request.session:
+                del request.session['mfa_user_id']
+            request.session.modified = True
             
             if user.is_admin():
                 return redirect('data_management:admin_dashboard')
             return redirect('access_control:user_dashboard')
         else:
-            messages.error(request, "Invalid verification code.")
+            print(f"MFA verification failed - invalid code for user {user.username}")
+            messages.error(request, "Invalid verification code. Please check your authenticator app and ensure the time is synced.")
     
     return render(request, 'core/mfa_verify.html', {'user': user, 'hide_sidebar': True})
 

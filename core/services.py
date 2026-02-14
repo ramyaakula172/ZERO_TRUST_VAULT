@@ -39,9 +39,28 @@ class TOTPService:
     
     @staticmethod
     def verify_totp(secret, code):
-        """Verify the 6-digit TOTP code (Allows 30s drift)"""
-        totp = pyotp.totp.TOTP(secret)
-        return totp.verify(code, valid_window=1)
+        """Verify the 6-digit TOTP code (Allows wider time window for clock skew)"""
+        # Strip whitespace and ensure code is a string
+        code = str(code).strip() if code else ""
+        
+        # Verify code is 6 digits
+        if not code or len(code) != 6 or not code.isdigit():
+            print(f"TOTP validation failed: Invalid format. Code='{code}', len={len(code) if code else 0}")
+            return False
+        
+        try:
+            totp = pyotp.totp.TOTP(secret)
+            # valid_window=2 allows up to 90s of clock skew (previous, current, next two windows)
+            is_valid = totp.verify(code, valid_window=2)
+            if not is_valid:
+                # For debugging: print what the current code should be
+                print(f"TOTP verification failed. Entered: '{code}', Expected approx: '{totp.now()}'")
+            else:
+                print(f"TOTP verification successful for code: {code}")
+            return is_valid
+        except Exception as e:
+            print(f"TOTP verification error: {str(e)}")
+            return False
 
 
 class OTPService:
